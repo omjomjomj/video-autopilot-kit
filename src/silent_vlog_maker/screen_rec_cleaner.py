@@ -10,6 +10,7 @@ silent_vlog_maker.screen_rec_cleaner — Auto-clean OBS screen recordings (2026-
 
 Cleaned output 保持原 1920×1080（用 letterbox 填補裁掉的）以無縫塞進 landscape 長片 timeline。
 """
+import re
 import subprocess
 from pathlib import Path
 
@@ -85,7 +86,11 @@ def clean_screen_recording(
          "-of", "csv=p=0:s=x", "-select_streams", "v:0", str(input_mp4)],
         capture_output=True, text=True
     )
-    src_w, src_h = [int(x) for x in r.stdout.strip().split("x")[:2]]
+    _wh = [int(x) for x in re.findall(r"\d+", r.stdout)[:2]]
+    if r.returncode != 0 or len(_wh) < 2:
+        raise RuntimeError(f"ffprobe 讀不到解析度: {input_mp4}（檔案壞或非媒體檔）; "
+                           f"stdout={r.stdout!r} stderr={r.stderr[-200:]}")
+    src_w, src_h = _wh
 
     # Crop dimensions
     cropped_h = src_h - top_crop_px - bottom_crop_px

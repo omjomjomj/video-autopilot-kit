@@ -9,11 +9,18 @@ silent_vlog_maker.scene_audit — M12 chronological sort + GPS-aware scene clust
 → 系統化抽取，省 30+ min planning time。
 """
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
 from .audit import ClipAudit
+
+
+# Trailing timezone designator: +0800 / +08:00 / -0500 / -05:00 / Z.
+# Stripped so every parsed datetime is naive (wall-clock) and comparable —
+# mixing naive + tz-aware datetimes raises TypeError on subtraction.
+_TZ_SUFFIX_RE = re.compile(r'([+-]\d{2}:?\d{2}|Z)$')
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -97,14 +104,11 @@ def cluster_scenes(
         return []
 
     def sort_key(a: ClipAudit):
-        # Prefer real time, fallback to import time
+        # Prefer real time, fallback to import time.
+        # Strip ANY trailing TZ designator (+/- offset or Z) so the sort key is a
+        # uniform-length wall-clock string → lexicographic sort == chronological.
         t = a.creation_time_real or a.creation_time_import or ""
-        # Normalize: strip TZ, parse to ISO sortable form
-        if "+" in t:
-            t = t.split("+")[0]
-        elif "Z" in t:
-            t = t.replace("Z", "")
-        return t
+        return _TZ_SUFFIX_RE.sub("", t.strip())
 
     sorted_clips = sorted(sortable, key=sort_key)
 
@@ -152,11 +156,18 @@ def cluster_scenes(
 
 
 def _parse_dt(s: Optional[str]) -> Optional[datetime]:
-    """Parse various time formats → naive datetime (for comparisons)."""
+    """Parse various time formats → naive datetime (for comparisons).
+
+    Strips ANY trailing timezone designator (+HHMM / +HH:MM / -HHMM / -HH:MM / Z)
+    so the result is always naive. Previously only `+`-offsets and a hardcoded
+    literal `-08:00` were stripped, so a negative UTC offset such as `-0500`
+    (e.g. footage shot in the US) parsed to a tz-AWARE datetime — mixing it with
+    the naive ones crashed scene clustering with
+    `TypeError: can't subtract offset-naive and offset-aware datetimes`.
+    """
     if not s:
         return None
-    # Strip TZ
-    s = s.split("+")[0].split("-08:00")[0] if "+" in s or "-08:00" in s else s.replace("Z", "")
+    s = _TZ_SUFFIX_RE.sub("", s.strip())
     try:
         return datetime.fromisoformat(s)
     except (ValueError, TypeError):
@@ -215,3 +226,24 @@ def print_scene_timeline(scenes: list[Scene]) -> None:
         for c in s.clips:
             t = c.creation_time_local or "??:??"
             print(f"    {t}  {c.filename} ({c.duration_sec:.1f}s)")
+
+
+if __name__ == "__main__":
+    # ── regression: mixed-timezone clips must NOT crash clustering ──
+    # _parse_dt previously returned tz-AWARE datetimes for negative UTC offsets
+    # (e.g. '-0500') while positive offsets parsed naive → subtracting them raised
+    # "can't subtract offset-naive and offset-aware datetimes" in cluster_scenes.
+    assert _parse_dt("2025-10-20T11:29:40+0800").tzinfo is None
+    assert _parse_dt("2025-10-21T09:00:00-0500").tzinfo is None   # negative basic offset
+    assert _parse_dt("2025-10-21T09:00:00-05:00").tzinfo is None  # negative extended offset
+    assert _parse_dt("2025-10-21T15:00:00.000000Z").tzinfo is None
+    assert _parse_dt("2025-10-20").date().isoformat() == "2025-10-20"  # date-only not mangled
+
+    _clips = [
+        ClipAudit(filename="taipei.mov", creation_time_real="2025-10-20T11:29:40+0800", duration_sec=5),
+        ClipAudit(filename="ny.mov",     creation_time_real="2025-10-21T09:00:00-0500", duration_sec=5),
+        ClipAudit(filename="imp.mov",    creation_time_import="2025-10-21T15:00:00.000000Z", duration_sec=5),
+    ]
+    _scenes = cluster_scenes(_clips)
+    assert [c.filename for s in _scenes for c in s.clips] == ["taipei.mov", "ny.mov", "imp.mov"], _scenes
+    print("[scene_audit selftest] OK")

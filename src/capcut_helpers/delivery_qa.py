@@ -126,6 +126,9 @@ def _probe_wh(video):
     # 用 regex 抓數字（不 split('x')）：ffprobe 在 Windows 會吐尾端多餘分隔符 + CRLF
     # 例如 "1080x1920x\r" → split 會多一段空字串炸掉。findall 取前兩個數字就穩。
     nums = [int(x) for x in re.findall(r'\d+', r.stdout)]
+    if len(nums) < 2:
+        raise RuntimeError(f"_probe_wh 讀不到寬高: {video}（檔案壞或非媒體檔）; "
+                           f"stdout={r.stdout!r} stderr={r.stderr[-200:]}")
     return nums[0], nums[1]
 
 def detect_dead_borders(video, tol=4, frames=300):
